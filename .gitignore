@@ -1,0 +1,21 @@
+# Rust 构建产物
+target/
+**/*.rs.bk
+
+# 测试/构建临时产物
+*.log
+*.old
+build_verify.txt
+build_result.log
+
+# 运行时生成
+.zed-permission-mode-*.json
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+
+# Python 缓存
+__pycache__/
+*.pyc

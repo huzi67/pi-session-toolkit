@@ -1,0 +1,91 @@
+# pi-acp-bridge
+
+把 **Pi CLI** 桥接为 Zed 编辑器的 **ACP 外部 agent**，让 Pi 的历史会话在 Zed 的 Agent Panel 里统一管理与恢复对话。
+
+```
+Zed Agent Panel
+  │ ACP v1（JSON-RPC 2.0 over stdio）
+  ▼
+pi-acp-bridge.exe（Rust 单文件）
+  │ pi RPC（JSONL over stdio）+ 文件系统扫描
+  ▼
+pi --mode rpc --session-dir C:\OneDrive\PiSessions
+  （每个 ACP 会话一个独立 pi 子进程）
+```
+
+## 功能
+
+| 能力 | 说明 |
+|---|---|
+| session/list | 扫描 `C:\OneDrive\PiSessions\*.jsonl`，统一列出 pi + omp 历史会话（标题含 pi `session_info` 与 omp `title` 两种来源），按最近活动排序 |
+| session/new | 在 Zed 项目目录启动新 pi 会话 |
+| session/load | 恢复历史会话并**回放完整对话**（用户消息 / 助手回复 / 思考内容 / 工具调用） |
+| session/prompt | prompt 转发 + 实时流式事件映射（text/thinking chunk、工具调用状态、通知） |
+| 工具权限弹窗 | pi 扩展 `extension/zed-permission.ts` 拦截写类/执行类工具 → `ctx.ui.confirm` → 桥转为 ACP `session/request_permission`，在 Zed 里弹窗批准/拒绝 |
+| **权限执行模式** | `ask`（每次弹窗）/ `auto`（自动放行）。两种方式暴露：ACP `modes` 字段（Zed 若渲染 ModeSelector 则显示）+ config option `权限模式`（category=Mode，与模型下拉并列，Zed 确认显示） |
+| **模型选择** | config option `model`（下拉列出 pi 全部可用模型）+ `thought_level`（off/minimal/low/medium/high/xhigh/max），切换实时调用 pi 的 set_model / set_thinking_level |
+| session/cancel | 中断当前运行（pi `abort`） |
+| session/close | 关闭并清理 pi 子进程 |
+| session/delete | 删除历史会话 jsonl 文件 |
+
+与 npm 的 `pi-acp` 适配器相比的差异：全量列表（121 个，含 omp 合并历史）、close 能力、权限弹窗桥、中文文案。
+
+## 构建
+
+```powershell
+.\build.ps1          # release：target\release\pi-acp-bridge.exe
+.\build.ps1 -Debug   # debug
+```
+
+构建会同步 `extension/zed-permission.ts` 到 exe 同目录的 `extension/`（桥按候选路径自动发现）。
+
+## Zed 配置
+
+`settings.json` 中注册（已配置好，供参考）：
+
+```jsonc
+"agent_servers": {
+  "pi-sessions": {
+    "type": "custom",
+    "command": "C:\\OneDrive\\PiSessions\\pi-acp-bridge\\target\\release\\pi-acp-bridge.exe",
+    "args": [],
+    "env": {
+      "PI_ACP_SESSIONS_DIR": "C:\\OneDrive\\PiSessions",
+      "HTTP_PROXY": "", "HTTPS_PROXY": "", "ALL_PROXY": "",
+      "http_proxy": "", "https_proxy": "", "all_proxy": ""
+    },
+    "default_config_options": {
+      "model": "kimi-coding/k3",
+      "thought_level": "max"
+    }
+  }
+}
+```
+
+在 Zed Agent Panel 的新线程下拉中选择 **pi-sessions**。历史会话通过 Threads Sidebar → Thread History → **Import Threads** 导入后选中即可恢复对话。
+
+## 环境变量
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `PI_ACP_SESSIONS_DIR` | `C:\OneDrive\PiSessions` | pi 的 sessionDir（与 pi settings.json 的 sessionDir 一致） |
+| `PI_ACP_PI_BIN` | 自动解析 | 完整覆盖 pi 入口（默认 Windows 下解析 npm shim 为 `node …\cli.js`） |
+| `PI_ACP_PERMISSION_EXTENSION` | 自动发现 | 权限扩展绝对路径 |
+
+## 测试
+
+```powershell
+python test_smoke.py       # initialize / list / new / close / load 回放
+python test_prompt.py      # prompt 流式 + cancel
+python test_permission.py  # 权限弹窗链路（client 自动放行）
+```
+
+## 目录结构
+
+```
+src/main.rs      ACP handlers（initialize/list/new/load/prompt/cancel/close/delete）+ 权限桥
+src/pi.rs        pi RPC 子进程：spawn、命令通道、事件广播、extension_ui 捕获
+src/sessions.rs  jsonl 扫描（pi + omp 双来源标题解析）
+src/mapping.rs   pi 事件流/历史消息 → ACP SessionUpdate 映射
+extension/zed-permission.ts  pi 侧权限扩展（tool_call → ctx.ui.confirm）
+```

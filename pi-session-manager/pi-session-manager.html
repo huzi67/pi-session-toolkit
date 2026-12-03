@@ -40,7 +40,6 @@
   });
 })();
 </script>
-<link rel="stylesheet" href="fonts/misans/MiSans.min.css" />
 <style>
 /* ============================================================
  * 基础变量（骨架 = neubrutalism 积木撞色；其余主题按 [data-theme] 覆盖）
@@ -63,10 +62,10 @@
   --nb-shadow-sm: 3px 3px 0 0 var(--nb-border);
   --nb-shadow-hover: 8px 8px 0 0 var(--nb-border);
   --nb-radius: 0;
-  /* 自托管 MiSans（fonts/misans/，小米免费商用，按 unicode-range 分包按需加载） */
-  --nb-font: 'MiSans', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', 'Noto Sans SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei', 'Helvetica Neue', Arial, sans-serif;
-  --nb-serif: Georgia, 'Times New Roman', 'Noto Serif CJK SC', 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'SimSun', serif;
-  --nb-mono: 'SFMono-Regular', Consolas, 'Liberation Mono', 'DejaVu Sans Mono', Menlo, monospace;
+  /* 浏览器/系统默认字体，不加载本地字体文件 */
+  --nb-font: system-ui, sans-serif;
+  --nb-serif: serif;
+  --nb-mono: ui-monospace, monospace;
   /* 语义角色色（各主题覆盖） */
   --role-user: var(--nb-purple);
   --role-assistant: var(--nb-teal);
@@ -782,7 +781,7 @@ dialog.nb-modal:modal { overscroll-behavior: contain; }
   --nb-shadow-sm: 0 1px 2px rgba(44, 50, 47, .06);
   --nb-shadow-hover: 0 2px 4px rgba(44, 50, 47, .07), 0 10px 26px rgba(61, 120, 103, .12);
   --nb-radius: 3px;
-  --celadon-serif: 'Noto Serif SC', 'Source Han Serif SC', 'Source Han Serif CN', 'STSong', 'SimSun', serif;
+  --celadon-serif: serif;
   --celadon-seal: #b6452f;
   --celadon-wash: #edf1e8;
   --role-user: #4a6d7c;

@@ -13,19 +13,22 @@ use std::sync::Arc;
 
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthenticateRequest, AuthenticateResponse, CancelNotification, ContentBlock,
-    CurrentModeUpdate, DeleteSessionRequest, DeleteSessionResponse, InitialSessionConfigOption,
-    InitializeRequest, InitializeResponse, ListSessionsRequest, ListSessionsResponse,
-    LoadSessionRequest, LoadSessionResponse, McpCapabilities, NewSessionRequest,
-    NewSessionResponse, PermissionOption, PermissionOptionId, PermissionOptionKind,
-    PromptCapabilities, PromptRequest, PromptResponse, RequestPermissionOutcome,
-    RequestPermissionRequest, SelectedPermissionOutcome, SessionCapabilities,
-    SessionCloseCapabilities, SessionConfigId, SessionConfigKind, SessionConfigOption,
-    SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelect,
-    SessionConfigSelectOption, SessionConfigSelectOptions, SessionConfigValueId,
-    SessionDeleteCapabilities, SessionId, SessionInfo, SessionListCapabilities, SessionMode,
-    SessionModeId, SessionModeState, SessionNotification, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest,
-    SetSessionModeResponse, StopReason, TextContent, ToolCallUpdate, ToolCallUpdateFields,
+    CreateElicitationRequest, CurrentModeUpdate, DeleteSessionRequest, DeleteSessionResponse,
+    ElicitationAcceptAction, ElicitationAction, ElicitationContentValue, ElicitationFormMode,
+    ElicitationMode, ElicitationPropertySchema, ElicitationSchema, ElicitationScope,
+    ElicitationSessionScope, InitialSessionConfigOption, InitializeRequest, InitializeResponse,
+    ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse,
+    McpCapabilities, NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionId,
+    PermissionOptionKind, PromptCapabilities, PromptRequest, PromptResponse,
+    RequestPermissionOutcome, RequestPermissionRequest, SelectedPermissionOutcome,
+    SessionCapabilities, SessionCloseCapabilities, SessionConfigId, SessionConfigKind,
+    SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
+    SessionConfigSelect, SessionConfigSelectOption, SessionConfigSelectOptions,
+    SessionConfigValueId, SessionDeleteCapabilities, SessionId, SessionInfo,
+    SessionListCapabilities, SessionMode, SessionModeId, SessionModeState, SessionNotification,
+    SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
+    SetSessionModeRequest, SetSessionModeResponse, StopReason, StringPropertySchema, TextContent,
+    ToolCallUpdate, ToolCallUpdateFields,
 };
 use agent_client_protocol::{Agent, Client, Result, Stdio, on_receive_request};
 use agent_client_protocol::v1::ConnectionTo;
@@ -52,6 +55,8 @@ struct AppState {
     sessions_dir: PathBuf,
     extension_path: Option<PathBuf>,
     sessions: Mutex<HashMap<String, SessionEntry>>,
+    /// client（Zed）是否支持 form elicitation（initialize 时记录）。
+    client_elicitation_form: tokio::sync::RwLock<bool>,
 }
 
 impl AppState {
@@ -67,6 +72,7 @@ impl AppState {
             sessions_dir,
             extension_path,
             sessions: Mutex::new(HashMap::new()),
+            client_elicitation_form: tokio::sync::RwLock::new(false),
         }
     }
 }
@@ -197,7 +203,67 @@ async fn handle_ui_request(
     }
 
     match method {
-        "confirm" | "select" => {
+        "select" => {
+            let title = req
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Pi 请求选择")
+                .to_owned();
+            let opts: Vec<String> = req
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                .unwrap_or_default();
+            if *state.client_elicitation_form.read().await {
+                // Zed 支持表单：选择题 + 自定义输入走 elicitation（支持 Type something）
+                response = Some(
+                    elicitation_select(conn, acp_session_id, &id, &title, opts).await,
+                );
+            } else {
+                // 回退：权限对话框样式（纯选择题，无文本输入）
+                let poptions: Vec<PermissionOption> = opts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, o)| {
+                        PermissionOption::new(
+                            PermissionOptionId::from(format!("opt{i}")),
+                            o.clone(),
+                            PermissionOptionKind::AllowOnce,
+                        )
+                    })
+                    .collect();
+                let tool_call = ToolCallUpdate::new(
+                    agent_client_protocol::v1::schema::ToolCallId::new(id.clone()),
+                    ToolCallUpdateFields::new().title(title.clone()),
+                );
+                let perm_req = RequestPermissionRequest::new(
+                    SessionId::from(acp_session_id.to_owned()),
+                    tool_call,
+                    poptions,
+                );
+                let outcome = conn
+                    .send_request(perm_req)
+                    .block_task()
+                    .await
+                    .map(|r| r.outcome);
+                response = Some(match outcome {
+                    Ok(RequestPermissionOutcome::Selected(SelectedPermissionOutcome {
+                        option_id,
+                        ..
+                    })) => {
+                        let idx = option_id
+                            .0
+                            .to_string()
+                            .strip_prefix("opt")
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .unwrap_or(0);
+                        json!({"type":"extension_ui_response","id":id,"value":opts.get(idx).cloned().unwrap_or_default()})
+                    }
+                    _ => json!({"type":"extension_ui_response","id":id,"cancelled":true}),
+                });
+            }
+        }
+        "confirm" => {
             let title = req
                 .get("title")
                 .and_then(Value::as_str)
@@ -321,8 +387,21 @@ async fn handle_ui_request(
             );
         }
         "input" | "editor" => {
-            // ACP 无自由文本交互能力，礼貌取消。
-            response = Some(json!({"type":"extension_ui_response","id":id,"cancelled":true}));
+            if *state.client_elicitation_form.read().await {
+                let title = req
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Pi 请求输入")
+                    .to_owned();
+                let prefill = req
+                    .get("prefill")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                response = Some(elicitation_input(conn, acp_session_id, &id, &title, &prefill).await);
+            } else {
+                response = Some(json!({"type":"extension_ui_response","id":id,"cancelled":true}));
+            }
         }
         _ => {
             // setStatus / setWidget / setTitle / set_editor_text：fire-and-forget，不响应。
@@ -331,6 +410,101 @@ async fn handle_ui_request(
 
     if let Some(v) = response {
         let _ = proc.write_value(&v).await;
+    }
+}
+
+/// 用 ACP elicitation 表单呈现选择题（支持 Type something 自定义输入）。
+async fn elicitation_select(
+    conn: &ConnectionTo<Client>,
+    acp_session_id: &str,
+    ui_id: &str,
+    title: &str,
+    options: Vec<String>,
+) -> Value {
+    let has_custom = options.iter().any(|o| o.to_lowercase().contains("type something"));
+    let answer_prop = StringPropertySchema::new()
+        .title("选择")
+        .enum_values(options.clone());
+    let mut schema = ElicitationSchema::new()
+        .title(title.to_owned());
+    schema = schema.property("answer", ElicitationPropertySchema::String(answer_prop), true);
+    if has_custom {
+        let custom_prop = StringPropertySchema::new()
+            .title("自定义输入")
+            .description("选择 “Type something.” 时在此填写内容".to_owned());
+        schema = schema.property("custom_answer", ElicitationPropertySchema::String(custom_prop), false);
+    }
+    let req = CreateElicitationRequest::new(
+        ElicitationMode::Form(ElicitationFormMode::new(
+            ElicitationScope::Session(ElicitationSessionScope::new(SessionId::from(
+                acp_session_id.to_owned(),
+            ))),
+            schema,
+        )),
+        title.to_owned(),
+    );
+    match conn.send_request(req).block_task().await {
+        Ok(resp) => match resp.action {
+            ElicitationAction::Accept(ElicitationAcceptAction { content, .. }) => {
+                let content = content.unwrap_or_default();
+                let get_str = |k: &str| match content.get(k) {
+                    Some(ElicitationContentValue::String(s)) => Some(s.clone()),
+                    _ => None,
+                };
+                let answer = get_str("answer").unwrap_or_default();
+                let value = if answer.to_lowercase().contains("type something") {
+                    get_str("custom_answer").filter(|s| !s.is_empty()).unwrap_or(answer)
+                } else {
+                    answer
+                };
+                json!({"type":"extension_ui_response","id":ui_id,"value":value})
+            }
+            _ => json!({"type":"extension_ui_response","id":ui_id,"cancelled":true}),
+        },
+        Err(_) => json!({"type":"extension_ui_response","id":ui_id,"cancelled":true}),
+    }
+}
+
+/// 用 ACP elicitation 表单呈现文本输入（input / editor）。
+async fn elicitation_input(
+    conn: &ConnectionTo<Client>,
+    acp_session_id: &str,
+    ui_id: &str,
+    title: &str,
+    prefill: &str,
+) -> Value {
+    let mut text_prop = StringPropertySchema::new().title(title.to_owned());
+    if !prefill.is_empty() {
+        text_prop = text_prop.default_value(prefill.to_owned());
+    }
+    let schema = ElicitationSchema::new()
+        .title(title.to_owned())
+        .property("text", ElicitationPropertySchema::String(text_prop), false);
+    let req = CreateElicitationRequest::new(
+        ElicitationMode::Form(ElicitationFormMode::new(
+            ElicitationScope::Session(ElicitationSessionScope::new(SessionId::from(
+                acp_session_id.to_owned(),
+            ))),
+            schema,
+        )),
+        title.to_owned(),
+    );
+    match conn.send_request(req).block_task().await {
+        Ok(resp) => match resp.action {
+            ElicitationAction::Accept(ElicitationAcceptAction { content, .. }) => {
+                let text = content
+                    .unwrap_or_default()
+                    .get("text")
+                    .and_then(|v| match v {
+                        ElicitationContentValue::String(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                json!({"type":"extension_ui_response","id":ui_id,"value":text})
+            }
+            _ => json!({"type":"extension_ui_response","id":ui_id,"cancelled":true}),
+        },
+        Err(_) => json!({"type":"extension_ui_response","id":ui_id,"cancelled":true}),
     }
 }
 
@@ -598,6 +772,7 @@ async fn apply_initial_config(proc: &Arc<PiProcess>, inits: &[InitialSessionConf
 async fn main() -> Result<()> {
     let state = Arc::new(AppState::new());
 
+    let state_init = state.clone();
     let state_new = state.clone();
     let state_load = state.clone();
     let state_list = state.clone();
@@ -614,6 +789,15 @@ async fn main() -> Result<()> {
         // initialize
         .on_receive_request(
             async move |req: InitializeRequest, responder, _conn| {
+                // 记录 client 的 form elicitation 支持（用于 select/input 的表单化呈现）
+                let form_ok = req
+                    .client_capabilities
+                    .elicitation
+                    .as_ref()
+                    .and_then(|e| e.form.as_ref())
+                    .is_some();
+                *state_init.client_elicitation_form.write().await = form_ok;
+                eprintln!("[pi-acp-bridge] client elicitation form: {form_ok}");
                 let caps = AgentCapabilities::new()
                     .load_session(true)
                     .prompt_capabilities(

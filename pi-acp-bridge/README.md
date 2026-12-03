@@ -22,8 +22,9 @@ pi --mode rpc --session-dir C:\OneDrive\PiSessions
 | session/load | 恢复历史会话并**回放完整对话**（用户消息 / 助手回复 / 思考内容 / 工具调用） |
 | session/prompt | prompt 转发 + 实时流式事件映射（text/thinking chunk、工具调用状态、通知） |
 | 工具权限弹窗 | pi 扩展 `extension/zed-permission.ts` 拦截写类/执行类工具 → `ctx.ui.confirm` → 桥转为 ACP `session/request_permission`，在 Zed 里弹窗批准/拒绝 |
-| **权限执行模式** | `ask`（每次弹窗）/ `auto`（自动放行）。两种方式暴露：ACP `modes` 字段（Zed 若渲染 ModeSelector 则显示）+ config option `权限模式`（category=Mode，与模型下拉并列，Zed 确认显示） |
+| **权限执行模式** | `ask`（每次弹窗）/ `auto`（自动放行）。两种方式暴露：ACP `modes` 字段 + config option `权限模式`（category=Mode，与模型下拉并列） |
 | **模型选择** | config option `model`（下拉列出 pi 全部可用模型）+ `thought_level`（off/minimal/low/medium/high/xhigh/max），切换实时调用 pi 的 set_model / set_thinking_level |
+| **交互式提问** | ask_user_question 等 `select`/`input` 请求走 ACP elicitation 表单（支持选项 + “Type something.” 自定义文本输入）；client 不支持时回退权限对话框样式 |
 | session/cancel | 中断当前运行（pi `abort`） |
 | session/close | 关闭并清理 pi 子进程 |
 | session/delete | 删除历史会话 jsonl 文件 |

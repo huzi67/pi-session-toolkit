@@ -261,6 +261,13 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .root-row:hover .mini { opacity: 1; }
 .root-row .mini:hover { background: var(--nb-yellow); }
 .root-row .mini.warn { opacity: 1; background: var(--nb-coral); color: #fff; }
+.root-default-badge {
+  flex: none; font-size: .62rem; font-weight: 700; line-height: 1;
+  padding: .2rem .32rem;
+  background: var(--nb-teal); color: #fff;
+  border: 1.5px solid var(--nb-border); border-radius: var(--nb-radius);
+}
+.root-row .root-latest { flex: none; color: var(--nb-muted); font-size: .68rem; font-weight: 500; }
 .side-foot {
   margin-top: auto; flex: none;
   padding: .7rem .85rem;
@@ -989,7 +996,7 @@ dialog.nb-modal:modal { overscroll-behavior: contain; }
         <div class="section-head">项目目录 <span class="n" id="projectCount">0</span></div>
         <div class="project-list" id="projectList"><div class="side-hint">添加 Session 目录后显示</div></div>
       </div>
-      <div class="side-section hide" id="rootsSection" style="padding-top:.3rem">
+      <div class="side-section" id="rootsSection" style="padding-top:.3rem">
         <div class="section-head">已连接目录 <span class="n" id="rootCount">0</span></div>
         <div class="root-list" id="rootList"></div>
       </div>
@@ -1029,11 +1036,17 @@ dialog.nb-modal:modal { overscroll-behavior: contain; }
  * Pi Session Manager
  * 数据：File System Access API 直连本机 session 目录（jsonl），
  *       IndexedDB 持久化目录句柄，localStorage 持久化设置。
- * 默认参数：sessionDir 已配置为 C:\OneDrive\PiSessions（见 DEFAULT_SESSION_DIR），
- *           生成的恢复命令自动携带 --session-dir。
+ * sessionDir：权威来源是 pi 全局配置（~/.pi/agent/settings.json）。本页面默认不内置路径——
+ *           留空 = 恢复命令跟随 pi 配置（今后迁移目录只改 pi 一处）；
+ *           设置中可显式覆盖，也可一键从 pi 配置文件读入。
  * ============================================================ */
 const $ = s => document.querySelector(s);
-const DEFAULT_SESSION_DIR = 'C:\\OneDrive\\PiSessions';
+/* 浏览器安全限制下无法从目录句柄反推全路径，DEFAULT_DIR_HINT 仅作目录选择器的提示兜底，
+ * 不参与恢复命令；换机器使用时改成自己的 sessionDir 即可。 */
+const DEFAULT_DIR_HINT = 'C:\\Users\\liuqi9\\OneDrive\\Desktop\\PiSessions';
+/* 历史版本内置过的默认 sessionDir：localStorage 中保存这些值视为「未自定义」，
+ * 初始化时一次性迁移为留空（跟随 pi 配置），用户手动填的其他路径不受影响。 */
+const LEGACY_SESSION_DIRS = ['C:\\OneDrive\\PiSessions','C:\\Users\\liuqi9\\OneDrive\\Desktop\\PiSessions'];
 const state = { roots:[], sessions:[], selectedKey:null, filter:'active', project:'*', sort:'recent', query:'', sessionDir:'', scanning:false };
 const DB_NAME='PiSessionManagerDB', DB_VERSION=1;
 let dbPromise;
@@ -1047,7 +1060,7 @@ function openDB(){
   });return dbPromise;
 }
 async function dbAll(){const db=await openDB();if(!db)return[];return new Promise((resolve,reject)=>{const r=db.transaction('roots','readonly').objectStore('roots').getAll();r.onsuccess=()=>resolve(r.result||[]);r.onerror=()=>reject(r.error);});}
-async function dbPut(root){const db=await openDB();if(!db)return;return new Promise((resolve,reject)=>{const tx=db.transaction('roots','readwrite');tx.objectStore('roots').put({id:root.id,name:root.name,handle:root.handle});tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});}
+async function dbPut(root){const db=await openDB();if(!db)return;return new Promise((resolve,reject)=>{const tx=db.transaction('roots','readwrite');tx.objectStore('roots').put({id:root.id,name:root.name,handle:root.handle,isDefault:!!root.isDefault});tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});}
 async function dbDelete(id){const db=await openDB();if(!db)return;return new Promise((resolve,reject)=>{const tx=db.transaction('roots','readwrite');tx.objectStore('roots').delete(id);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});}
 function uid(){return (crypto.randomUUID?crypto.randomUUID():String(Date.now())+Math.random()).replace(/-/g,'').slice(0,8);}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
@@ -1136,16 +1149,39 @@ async function scanAll(){
       try{const p=await root.handle.queryPermission({mode:'readwrite'});if(p!=='granted'){root.needsPermission=true;continue;}root.needsPermission=false;const items=await scanRoot(root);all.push(...items);}
       catch(e){root.error=e.message;}
     }
-    state.sessions=all;
+    /* 跨目录去重：同一 session id（新旧目录并存的迁移副本）只保留 activity 最新的一条，
+     * 时间相同优先默认目录，避免旧目录的冻结副本盖过新目录的活跃版本。 */
+    const byId=new Map();let dupes=0;
+    for(const s of all){
+      const cur=byId.get(s.id);
+      if(!cur){byId.set(s.id,s);continue;}
+      dupes++;
+      const tS=new Date(s.activity).getTime()||0,tC=new Date(cur.activity).getTime()||0;
+      const sBetter=tS>tC||(tS===tC&&s.root.isDefault&&!cur.root.isDefault);
+      byId.set(s.id,sBetter?s:cur);
+    }
+    state.sessions=[...byId.values()];
     if(!state.sessions.some(s=>s.key===state.selectedKey)){
       /* 默认选中最近活动的一条（优先排除归档） */
-      const active=all.filter(s=>!s.meta.archived).sort((a,b)=>new Date(b.activity)-new Date(a.activity));
-      state.selectedKey=(active[0]||all[0])?.key||null;
+      const active=state.sessions.filter(s=>!s.meta.archived).sort((a,b)=>new Date(b.activity)-new Date(a.activity));
+      state.selectedKey=(active[0]||state.sessions[0])?.key||null;
     }
-    render();const total=all.length;$('#statusText').textContent=`扫描完成：${total} 个会话，来自 ${state.roots.length} 个目录`;
+    render();$('#statusText').textContent=`扫描完成：${state.sessions.length} 个会话，来自 ${state.roots.length} 个目录`+(dupes?`（合并 ${dupes} 条跨目录重复）`:'');
     const broken=state.roots.filter(r=>r.error||r.needsPermission);if(broken.length)toast(`${broken.length} 个目录需要重新授权或检查`,'info');
   }catch(e){$('#statusText').textContent='扫描失败：'+e.message;toast('扫描失败：'+e.message,'error');}
   finally{state.scanning=false;}
+}
+/* 判断目录句柄是否已连接：用 isSameEntry 逐一比较（不能按 name 判断——不同路径的目录可能同名，
+ * 例如迁移前后的 C:\OneDrive\PiSessions 与 C:\Users\liuqi9\OneDrive\Desktop\PiSessions）。 */
+async function findSameRoot(handle){
+  for(const r of state.roots){try{if(await handle.isSameEntry(r.handle))return r;}catch{}}
+  return null;
+}
+/* 把某个目录设为默认：清除其他目录的默认标记，并全部落盘（target 尚未入列时跳过自身落盘） */
+async function setDefaultRoot(target){
+  target.isDefault=true;
+  for(const r of state.roots){if(r!==target&&r.isDefault){r.isDefault=false;await dbPut(r);}}
+  if(state.roots.includes(target))await dbPut(target);
 }
 async function addRoot(prefillStartIn){
   if(!window.showDirectoryPicker){toast('当前浏览器不支持目录访问，请使用最新版 Chrome 或 Edge。','error');return;}
@@ -1153,28 +1189,35 @@ async function addRoot(prefillStartIn){
     const opts={id:'pi-session-root',mode:'readwrite'};
     if(prefillStartIn)opts.startIn=prefillStartIn;
     const handle=await window.showDirectoryPicker(opts);
-    const exists=state.roots.find(r=>r.name===handle.name);if(exists){toast('这个目录已添加','info');return;}
+    if(await findSameRoot(handle)){toast('这个目录已添加','info');return;}
     const root={id:crypto.randomUUID?crypto.randomUUID():String(Date.now()),name:handle.name,handle,meta:{}};state.roots.push(root);await dbPut(root);await scanAll();
   }catch(e){if(e.name!=='AbortError')toast('添加目录失败：'+e.message,'error');}
 }
 /* 一键授权默认目录：浏览器安全限制要求每次授权都需用户确认，
- * 这里以固定 picker id 打开目录选择器，用户选中 C:\OneDrive\PiSessions 即可。 */
+ * 这里以固定 picker id 打开目录选择器，用户选中 C:\Users\liuqi9\OneDrive\Desktop\PiSessions 即可。
+ * 通过本入口连接的目录会打上「默认」标记并持久化，同名目录靠它区分。 */
 async function addDefaultRoot(){
   if(!window.showDirectoryPicker){toast('当前浏览器不支持目录访问，请使用最新版 Chrome 或 Edge。','error');return;}
   try{
     const handle=await window.showDirectoryPicker({id:'pi-sessions-default',mode:'readwrite'});
-    const exists=state.roots.find(r=>r.name===handle.name);if(exists){toast('这个目录已添加','info');return;}
-    const root={id:crypto.randomUUID?crypto.randomUUID():String(Date.now()),name:handle.name,handle,meta:{}};state.roots.push(root);await dbPut(root);await scanAll();
+    const dup=await findSameRoot(handle);
+    if(dup){
+      /* 同一目录已连接：只补默认标记（旧数据可能没标记过），不重复添加 */
+      if(!dup.isDefault){await setDefaultRoot(dup);render();toast('已将连接的目录标记为默认目录','success');}else toast('默认目录已连接','info');
+      return;
+    }
+    const root={id:crypto.randomUUID?crypto.randomUUID():String(Date.now()),name:handle.name,handle,meta:{}};
+    state.roots.push(root);await setDefaultRoot(root);await scanAll();
   }catch(e){if(e.name!=='AbortError')toast('添加目录失败：'+e.message,'error');}
 }
 async function restoreRoots(){
-  try{const saved=await dbAll();for(const x of saved){if(!x.handle)continue;const root={id:x.id,name:x.name,handle:x.handle,meta:{}};state.roots.push(root);}
+  try{const saved=await dbAll();for(const x of saved){if(!x.handle)continue;const root={id:x.id,name:x.name,handle:x.handle,meta:{},isDefault:!!x.isDefault};state.roots.push(root);}
     if(state.roots.length){const ready=[];for(const r of state.roots){try{if(await r.handle.queryPermission({mode:'readwrite'})==='granted'){r.needsPermission=false;ready.push(r);}else{r.needsPermission=true;}}catch{}}if(ready.length)await scanAll();else render();}
     else render();
   }catch(e){console.warn(e);render();}
 }
 function renderSessionDir(){
-  $('#footerSessionDir').textContent=state.sessionDir||'(Pi 全局配置/默认目录)';
+  $('#footerSessionDir').textContent=state.sessionDir||'(跟随 Pi 全局配置)';
   const inp=$('#sessionDirInput');if(inp)inp.value=state.sessionDir;
 }
 function selected(){return state.sessions.find(s=>s.key===state.selectedKey)||null;}
@@ -1184,13 +1227,23 @@ function render(){
   $('#statCount').textContent=state.sessions.length+' 个会话';$('#activeCount').textContent=active;$('#archivedCount').textContent=arch;$('#rootCount').textContent=state.roots.length;
   renderRoots();renderProjects();renderList();renderDetail();
 }
+function rootLatestActivity(rootId){
+  let latest=0;for(const s of state.sessions){if(s.rootId!==rootId)continue;const t=new Date(s.activity).getTime();if(!Number.isNaN(t)&&t>latest)latest=t;}
+  return latest?humanDate(latest):'';
+}
 function renderRoots(){
   const box=$('#rootList');
-  /* 「已连接目录」平时不显示；仅在有目录需要重新授权或出错时才浮现（授权/移除是唯一入口） */
-  const hasIssue=state.roots.some(r=>r.needsPermission||r.error);
-  $('#rootsSection').classList.toggle('hide',!hasIssue);
-  if(!state.roots.length){box.innerHTML='';return;}
-  box.innerHTML=state.roots.map(r=>`<div class="root-row"><span class="side-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/></svg></span><span class="root-name" title="${esc(r.name)}">${esc(r.name)}</span><span class="root-count">${rootSessionCount(r.id)}</span>${r.needsPermission||r.error?`<button class="mini warn" data-root-auth="${esc(r.id)}" title="重新授权">授权</button>`:''}<button class="mini" data-root-remove="${esc(r.id)}" title="移除目录">✕</button></div>`).join('');
+  /* 「已连接目录」始终显示：移除/授权是常驻入口（目录授权正常但实际指错位置时，这里是唯一纠正入口），
+   * 每行显示会话数与最近活动时间，默认目录带标记——同名目录靠标记和时间区分。 */
+  if(!state.roots.length){
+    box.innerHTML='<div class="side-hint">尚未连接目录。<br><button class="nb-btn small primary" id="rootsAddDefault" style="margin-top:.4rem">一键授权默认目录</button></div>';
+    const b=$('#rootsAddDefault');if(b)b.addEventListener('click',addDefaultRoot);
+    return;
+  }
+  box.innerHTML=state.roots.map(r=>{
+    const latest=rootLatestActivity(r.id);
+    return `<div class="root-row"><span class="side-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/></svg></span><span class="root-name" title="${esc(r.name)}${r.isDefault?'（默认目录）':''}">${esc(r.name)}</span>${r.isDefault?'<span class="root-default-badge">默认</span>':''}${latest?`<span class="root-latest" title="该目录内会话的最近活动时间">${esc(latest)}</span>`:''}<span class="root-count">${rootSessionCount(r.id)}</span>${r.needsPermission||r.error?`<button class="mini warn" data-root-auth="${esc(r.id)}" title="重新授权">授权</button>`:''}<button class="mini" data-root-remove="${esc(r.id)}" title="移除目录">✕</button></div>`;
+  }).join('');
 }
 function projectKey(s){return s.cwd||s.project||s.rootName;}
 function renderProjects(){
@@ -1214,7 +1267,7 @@ function renderList(){
   if(!arr.length){
     $('#sessionList').innerHTML=state.sessions.length
       ?`<div class="empty"><div class="empty-icon"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></div><div>没有匹配的会话</div><div style="margin-top:.4rem">试试其他搜索词或筛选条件</div></div>`
-      :`<div class="empty"><div class="empty-icon"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div><div>还没有加载 Session</div><div class="act"><button class="nb-btn small primary" id="emptyAddDefault">一键授权默认目录</button></div><div style="margin-top:.6rem" class="mono">${esc(DEFAULT_SESSION_DIR)}</div></div>`;
+      :`<div class="empty"><div class="empty-icon"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div><div>还没有加载 Session</div><div class="act"><button class="nb-btn small primary" id="emptyAddDefault">一键授权默认目录</button></div><div style="margin-top:.6rem" class="mono">${esc(state.sessionDir||DEFAULT_DIR_HINT)}</div></div>`;
     const b=$('#emptyAddDefault');if(b)b.addEventListener('click',addDefaultRoot);
     return;
   }
@@ -1292,14 +1345,14 @@ function confirmDialog(title, text, okText = '确定') {
     dlg.showModal();
   });
 }
-/* 设置模态：sessionDir 配置（默认已内置 C:\OneDrive\PiSessions） */
+/* 设置模态：sessionDir 配置（默认留空 = 跟随 pi 全局配置；可显式覆盖或从 pi 配置一键读取） */
 function openSettings() {
   const dlg = $('#modalDialog');
   $('#modalTitle').textContent = '设置';
   const body = $('#modalBody');
   body.innerHTML = `<div class="field-label">恢复命令使用的 sessionDir</div>
-  <div class="settings-note">生成的恢复命令会携带 <span class="mono">--session-dir</span> 指向此目录。已内置默认为 <span class="mono">${esc(DEFAULT_SESSION_DIR)}</span>（与 Pi 全局配置一致）；改成其他路径或清空后，将分别使用所填路径或 Pi 的全局配置。</div>
-  <div class="settings-dir-row"><input class="nb-input" id="sessionDirInput" placeholder="留空 = 使用 Pi 全局配置或默认目录" /><button class="nb-btn small" id="resetDirBtn" type="button" title="恢复为默认目录">重置</button></div>
+  <div class="settings-note">留空（推荐）= 跟随 pi 全局配置（<span class="mono">~/.pi/agent/settings.json</span> 的 <span class="mono">sessionDir</span>），恢复命令不携带 <span class="mono">--session-dir</span>，今后迁移目录只需改 pi 配置一处。填写路径 = 显式覆盖，恢复命令会携带 <span class="mono">--session-dir</span> 指向它。</div>
+  <div class="settings-dir-row"><input class="nb-input" id="sessionDirInput" placeholder="留空 = 跟随 Pi 全局配置" /><button class="nb-btn small" id="readPiCfgBtn" type="button" title="选择 ~/.pi/agent/settings.json，把其中的 sessionDir 填入此处">读取 Pi 配置…</button><button class="nb-btn small" id="resetDirBtn" type="button" title="清空 = 跟随 Pi 全局配置">重置</button></div>
   <div class="field-label">当前生效</div>
   <div class="settings-current" id="settingsCurrentDir"></div>
   <div class="settings-note">提示：Pi CLI 支持 <span class="mono">pi --session &lt;path|id&gt;</span>；工具会在会话原工作目录下按 ID 恢复。快捷键 <span class="kbd">Ctrl</span>+<span class="kbd">K</span> 聚焦搜索，<span class="kbd">Esc</span> 关闭弹窗。</div>`;
@@ -1308,9 +1361,20 @@ function openSettings() {
   const save = document.createElement('button'); save.className = 'nb-btn primary'; save.textContent = '保存设置'; save.value = 'save';
   footer.append(cancel, save);
   const inp = $('#sessionDirInput'); inp.value = state.sessionDir;
-  const cur = $('#settingsCurrentDir'); const showCur = () => { cur.textContent = inp.value.trim() || '(使用 Pi 全局配置 / 默认目录)'; };
+  const cur = $('#settingsCurrentDir'); const showCur = () => { cur.textContent = inp.value.trim() || '(跟随 Pi 全局配置)'; };
   showCur(); inp.addEventListener('input', showCur);
-  $('#resetDirBtn').onclick = () => { inp.value = DEFAULT_SESSION_DIR; showCur(); };
+  $('#resetDirBtn').onclick = () => { inp.value = ''; showCur(); };
+  /* 从 pi 全局配置读入 sessionDir：浏览器无法主动读本地文件，经文件选择器由用户确认一次 */
+  $('#readPiCfgBtn').onclick = async () => {
+    if(!window.showOpenFilePicker){toast('当前浏览器不支持文件选择 API，请手动填写','error');return;}
+    try{
+      const [fh]=await window.showOpenFilePicker({id:'pi-settings-json',types:[{description:'pi settings.json',accept:{'application/json':['.json']}}],multiple:false});
+      const f=await fh.getFile();const j=JSON.parse(await f.text());
+      const d=j&&typeof j.sessionDir==='string'?j.sessionDir.trim():'';
+      if(!d){toast('该配置文件中没有 sessionDir 字段','info');return;}
+      inp.value=d;showCur();toast('已从 Pi 配置读取 sessionDir','success');
+    }catch(e){if(e.name!=='AbortError')toast('读取 Pi 配置失败：'+e.message,'error');}
+  };
   /* 保存按钮 click 先于 form[method=dialog] 提交关闭，在此落盘 */
   save.addEventListener('click', () => { state.sessionDir = inp.value.trim(); localStorage.setItem('pi-sm-session-dir', state.sessionDir); renderSessionDir(); toast('恢复命令设置已保存', 'success'); });
   dlg.showModal();
@@ -1417,9 +1481,13 @@ $('#rootList').addEventListener('click',e=>{const auth=e.target.closest('[data-r
 $('#detailPanel').addEventListener('click',e=>{const id=e.target.id;if(id==='saveMeta')saveMeta();if(id==='syncName')syncNameToPi();if(id==='toggleArchive')toggleArchive();if(id==='directResume')directResume();if(id==='copyResume')copyResume();if(id==='downloadResume')downloadResume();if(id==='downloadJsonl')downloadJsonl();});
 $('#detailPanel').addEventListener('change',e=>{if(e.target.id==='allBranches'){const s=selected();if(s)renderTimeline(s,e.target.checked);}});
 window.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();$('#search').focus();}});
-/* sessionDir 同步初始化（不等 restoreRoots 的异步扫描）：localStorage 优先，未设置时用内置默认 C:\OneDrive\PiSessions */
-const savedDir=localStorage.getItem('pi-sm-session-dir');
-state.sessionDir=(savedDir===null)?DEFAULT_SESSION_DIR:savedDir;
+/* sessionDir 初始化（不等 restoreRoots 的异步扫描）：localStorage 优先；
+ * 未设置、或值是历史版本内置的默认路径时，一律迁移为留空 = 跟随 pi 全局配置 */
+let savedDir=localStorage.getItem('pi-sm-session-dir');
+if(savedDir&&LEGACY_SESSION_DIRS.some(d=>savedDir.trim().replace(/[\\/]+$/,'').toLowerCase()===d.toLowerCase())){
+  savedDir='';localStorage.setItem('pi-sm-session-dir','');
+}
+state.sessionDir=savedDir||'';
 renderSessionDir();
 restoreRoots();
 </script>

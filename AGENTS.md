@@ -97,7 +97,8 @@ cd pi-session-toolkit\pi-acp-bridge
       "command": "<仓库路径>\\pi-acp-bridge\\target\\release\\pi-acp-bridge.exe",
       "args": [],
       "env": {
-        "PI_ACP_SESSIONS_DIR": "<SESSIONS_DIR>",
+        // sessionDir 一般无需配置：桥自动读取 pi 全局配置（~/.pi/agent/settings.json 的 sessionDir）。
+        // 仅当要给桥显式覆盖时才设置："PI_ACP_SESSIONS_DIR": "<SESSIONS_DIR>",
         // pi 连模型走代理可能出问题，清空（按需保留）
         "HTTP_PROXY": "", "HTTPS_PROXY": "", "ALL_PROXY": "",
         "http_proxy": "", "https_proxy": "", "all_proxy": ""

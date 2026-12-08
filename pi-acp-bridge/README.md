@@ -48,10 +48,11 @@ pi --mode rpc --session-dir C:\OneDrive\PiSessions
 "agent_servers": {
   "pi-sessions": {
     "type": "custom",
-    "command": "C:\\OneDrive\\PiSessions\\pi-acp-bridge\\target\\release\\pi-acp-bridge.exe",
+    "command": "<仓库路径>\\pi-acp-bridge\\target\\release\\pi-acp-bridge.exe",
     "args": [],
+    // sessionDir 无需在此配置：桥自动读取 pi 全局配置（~/.pi/agent/settings.json 的 sessionDir）。
+    // 仅当要显式覆盖时才设置 "PI_ACP_SESSIONS_DIR"。
     "env": {
-      "PI_ACP_SESSIONS_DIR": "C:\\OneDrive\\PiSessions",
       "HTTP_PROXY": "", "HTTPS_PROXY": "", "ALL_PROXY": "",
       "http_proxy": "", "https_proxy": "", "all_proxy": ""
     },
@@ -69,7 +70,7 @@ pi --mode rpc --session-dir C:\OneDrive\PiSessions
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `PI_ACP_SESSIONS_DIR` | `C:\OneDrive\PiSessions` | pi 的 sessionDir（与 pi settings.json 的 sessionDir 一致） |
+| `PI_ACP_SESSIONS_DIR` | 见说明 | pi 的 sessionDir。优先级：本环境变量 > pi 全局配置 `~/.pi/agent/settings.json` 的 `sessionDir` > pi 默认目录 `~/.pi/agent/sessions` |
 | `PI_ACP_PI_BIN` | 自动解析 | 完整覆盖 pi 入口（默认 Windows 下解析 npm shim 为 `node …\cli.js`） |
 | `PI_ACP_PERMISSION_EXTENSION` | 自动发现 | 权限扩展绝对路径 |
 

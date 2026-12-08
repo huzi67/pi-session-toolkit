@@ -61,9 +61,16 @@ struct AppState {
 
 impl AppState {
     fn new() -> Self {
+        // sessionDir 权威来源 = pi 全局配置 ~/.pi/agent/settings.json，优先级：
+        // 1. 环境变量 PI_ACP_SESSIONS_DIR（显式覆盖）
+        // 2. pi settings.json 的 sessionDir（与 pi CLI 一致，迁移只改 pi 一处）
+        // 3. pi 默认目录 ~/.pi/agent/sessions（中性兜底，不含机器特定路径）
         let sessions_dir = std::env::var("PI_ACP_SESSIONS_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(r"C:\OneDrive\PiSessions"));
+            .ok()
+            .filter(|p| !p.as_os_str().is_empty())
+            .or_else(pi_settings_session_dir)
+            .unwrap_or_else(default_pi_sessions_dir);
         let extension_path = std::env::var("PI_ACP_PERMISSION_EXTENSION")
             .map(PathBuf::from)
             .ok()
@@ -75,6 +82,34 @@ impl AppState {
             client_elicitation_form: tokio::sync::RwLock::new(false),
         }
     }
+}
+
+/// 读 pi 全局配置 ~/.pi/agent/settings.json 的 sessionDir（与 pi CLI 同一权威来源）。
+fn pi_settings_session_dir() -> Option<PathBuf> {
+    let cfg = pi_home_dir()?.join(".pi").join("agent").join("settings.json");
+    let text = std::fs::read_to_string(cfg).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let dir = v.get("sessionDir")?.as_str()?.trim();
+    if dir.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(dir))
+    }
+}
+
+/// 最终兜底：pi 默认 session 目录 ~/.pi/agent/sessions。
+fn default_pi_sessions_dir() -> PathBuf {
+    match pi_home_dir() {
+        Some(h) => h.join(".pi").join("agent").join("sessions"),
+        None => PathBuf::from(".pi/agent/sessions"),
+    }
+}
+
+/// 用户 home 目录（Windows: USERPROFILE；Unix: HOME）。
+fn pi_home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
 }
 
 /// 权限扩展路径候选：

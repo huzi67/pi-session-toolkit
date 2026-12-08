@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthenticateRequest, AuthenticateResponse, CancelNotification, ContentBlock,
-    CreateElicitationRequest, CurrentModeUpdate, DeleteSessionRequest, DeleteSessionResponse,
+    Cost, CreateElicitationRequest, CurrentModeUpdate, DeleteSessionRequest, DeleteSessionResponse,
     ElicitationAcceptAction, ElicitationAction, ElicitationContentValue, ElicitationFormMode,
     ElicitationMode, ElicitationPropertySchema, ElicitationSchema, ElicitationScope,
     ElicitationSessionScope, InitialSessionConfigOption, InitializeRequest, InitializeResponse,
@@ -28,7 +28,7 @@ use agent_client_protocol::v1::schema::{
     SessionListCapabilities, SessionMode, SessionModeId, SessionModeState, SessionNotification,
     SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
     SetSessionModeRequest, SetSessionModeResponse, StopReason, StringPropertySchema, TextContent,
-    ToolCallUpdate, ToolCallUpdateFields,
+    ToolCallUpdate, ToolCallUpdateFields, UsageUpdate,
 };
 use agent_client_protocol::{Agent, Client, Result, Stdio, on_receive_request};
 use agent_client_protocol::v1::ConnectionTo;
@@ -559,6 +559,33 @@ async fn replay_history(
     Ok(())
 }
 
+/// 回合结束/会话恢复后向 Zed 推送 token 用量（上下文窗口占用 used/size + 累计成本 cost），
+/// Zed 在 Agent Panel 的线程头部显示。数据源是 pi RPC get_session_stats（与 pi footer 同一口径）；
+/// 任何一步失败都静默跳过（如无 model、刚压缩后 tokens 为 null 等）。
+async fn push_usage(conn: &ConnectionTo<Client>, session_id: &str, proc: &Arc<PiProcess>) {
+    let Ok(data) = proc.command("get_session_stats", json!({})).await else {
+        return;
+    };
+    let Some(cu) = data.get("contextUsage").filter(|v| v.is_object()) else {
+        return;
+    };
+    let (Some(used), Some(size)) = (
+        cu.get("tokens").and_then(Value::as_u64),
+        cu.get("contextWindow").and_then(Value::as_u64),
+    ) else {
+        return;
+    };
+    if size == 0 {
+        return;
+    }
+    let cost = data.get("cost").and_then(Value::as_f64);
+    let mut update = UsageUpdate::new(used, size);
+    if let Some(amount) = cost {
+        update = update.cost(Cost::new(amount, "USD"));
+    }
+    notify(conn, session_id, SessionUpdate::UsageUpdate(update));
+}
+
 /// prompt 主流程：等待 agent_settled 后完成 ACP 响应。
 async fn run_prompt(
     conn: ConnectionTo<Client>,
@@ -591,6 +618,8 @@ async fn run_prompt(
                 let ty = ev.get("type").and_then(Value::as_str).unwrap_or("");
                 if ty == "agent_settled" {
                     let aborted = ev.get("aborted").and_then(Value::as_bool) == Some(true);
+                    // 回合结束（含取消）：推送最新 token 用量，失败静默
+                    push_usage(&conn, &acp_session_id, &proc).await;
                     return if aborted {
                         StopReason::Cancelled
                     } else {
@@ -944,6 +973,8 @@ async fn main() -> Result<()> {
                         }
                         // 回放历史对话
                         let _ = replay_history(&conn, &acp_id, &proc).await;
+                        // 恢复的会话也立即推送 token 用量，让 Zed 立刻显示占用
+                        push_usage(&conn, &acp_id, &proc).await;
                         let modes = build_modes(MODE_ASK);
                         let config_options = build_config_options(&proc, MODE_ASK).await;
                         responder.respond(

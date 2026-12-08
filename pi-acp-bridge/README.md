@@ -9,15 +9,15 @@ Zed Agent Panel
 pi-acp-bridge.exe（Rust 单文件）
   │ pi RPC（JSONL over stdio）+ 文件系统扫描
   ▼
-pi --mode rpc --session-dir C:\OneDrive\PiSessions
-  （每个 ACP 会话一个独立 pi 子进程）
+pi --mode rpc --session-dir <SESSIONS_DIR>
+  （每个 ACP 会话一个独立 pi 子进程；<SESSIONS_DIR> 自动读取 pi 全局配置，可用 PI_ACP_SESSIONS_DIR 覆盖）
 ```
 
 ## 功能
 
 | 能力 | 说明 |
 |---|---|
-| session/list | 扫描 `C:\OneDrive\PiSessions\*.jsonl`，统一列出 pi + omp 历史会话（标题含 pi `session_info` 与 omp `title` 两种来源），按最近活动排序 |
+| session/list | 扫描 `<SESSIONS_DIR>\*.jsonl`，统一列出 pi + omp 历史会话（标题含 pi `session_info` 与 omp `title` 两种来源），按最近活动排序 |
 | session/new | 在 Zed 项目目录启动新 pi 会话 |
 | session/load | 恢复历史会话并**回放完整对话**（用户消息 / 助手回复 / 思考内容 / 工具调用） |
 | session/prompt | prompt 转发 + 实时流式事件映射（text/thinking chunk、工具调用状态、通知） |
@@ -25,6 +25,7 @@ pi --mode rpc --session-dir C:\OneDrive\PiSessions
 | **权限执行模式** | `ask`（每次弹窗）/ `auto`（自动放行）。两种方式暴露：ACP `modes` 字段 + config option `权限模式`（category=Mode，与模型下拉并列） |
 | **模型选择** | config option `model`（下拉列出 pi 全部可用模型）+ `thought_level`（off/minimal/low/medium/high/xhigh/max），切换实时调用 pi 的 set_model / set_thinking_level |
 | **交互式提问** | ask_user_question 等 `select`/`input` 请求走 ACP elicitation 表单（支持选项 + “Type something.” 自定义文本输入）；client 不支持时回退权限对话框样式 |
+| **token 用量显示** | 回合结束与恢复会话时通过 `session/update` 的 `usage_update` 推送上下文窗口占用（used/size）与累计成本，Zed 在 Agent Panel 线程头部显示。数据来自 pi `get_session_stats`，与 pi footer 同一口径 |
 | session/cancel | 中断当前运行（pi `abort`） |
 | session/close | 关闭并清理 pi 子进程 |
 | session/delete | 删除历史会话 jsonl 文件 |

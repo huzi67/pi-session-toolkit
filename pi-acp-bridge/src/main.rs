@@ -583,6 +583,8 @@ async fn push_usage(conn: &ConnectionTo<Client>, session_id: &str, proc: &Arc<Pi
     if let Some(amount) = cost {
         update = update.cost(Cost::new(amount, "USD"));
     }
+    // 调试日志：进 Zed 的 agent server stderr，便于确认通知已发出
+    eprintln!("[pi-acp-bridge] push usage: used={used} size={size} cost={cost:?} session={session_id}");
     notify(conn, session_id, SessionUpdate::UsageUpdate(update));
 }
 
@@ -922,6 +924,8 @@ async fn main() -> Result<()> {
                         }
                         let modes = build_modes(MODE_ASK);
                         let config_options = build_config_options(&proc, MODE_ASK).await;
+                        // 新会话也推送一次 token 用量（system prompt 已有占用），让 Zed 立即显示指示器
+                        push_usage(&conn, &acp_id, &proc).await;
                         responder.respond(
                             NewSessionResponse::new(SessionId::from(acp_id))
                                 .modes(modes)
